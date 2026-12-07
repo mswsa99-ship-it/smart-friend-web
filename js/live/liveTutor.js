@@ -24,7 +24,7 @@ export class LiveTutor {
     this.languages = o.initialLanguages || ARABIC;
     this.contextProvider = o.contextProvider || (() => null);
     this.gate = new SpeechGate({ loudRms: LOUD_RMS });
-    this.near = new NearFieldGate(o.pickup || Mode.Normal);
+    this.near = new NearFieldGate(Mode.Room);
     this.engine = new AudioEngine();
     this.session = null; this.modelIndex = 0; this.resumeHandle = null; this.greeted = false; this.reconnects = 0;
     this.useLanguages = true; this.useTools = true; this.lastProblem = null; this.pending = []; this.needContext = false;
@@ -239,11 +239,8 @@ export class LiveTutor {
   }
 
   onNearChunk(s, chunk, rms, playing) {
-    const d = this.gate.onChunk(chunk, rms, this.locked(), playing);
-    if (d.childStartedDuringLock) Log.d('GATE', `الطفل تكلّم أثناء الشرح عند ${Math.round(this.progress() * 100)}% — حُفظ كلامه حتى 75%`);
-    if (d.flushedChunks > 0) { Log.d('GATE', `فُتح القفل — إرسال كلام الطفل المحفوظ (${d.flushedChunks * 100}ms)`); this.lastLoudAt = now(); }
-    d.toSend.forEach((c) => s.sendAudio(c));
-    if (d.toSend.length && rms > LOUD_RMS && !playing) { this.lastLoudAt = now(); this.awaitingReplySince = this.lastLoudAt; }
+    s.sendAudio(chunk);
+    if (rms > LOUD_RMS && !playing) { this.lastLoudAt = now(); this.awaitingReplySince = this.lastLoudAt; }
   }
 
   tick() {
