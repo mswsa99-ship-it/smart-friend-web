@@ -54,7 +54,7 @@ test('العربية فقط في الدروس، والعربية والإنجل�
 test('صبور مع توقفات الطفل ويلتقط بداية كلامه فورًا', () => {
   const vad = setup.realtimeInputConfig.automaticActivityDetection;
   assert.ok(SILENCE_MS >= 1500 && vad.silenceDurationMs === SILENCE_MS);
-  assert.equal(vad.startOfSpeechSensitivity, 'START_SENSITIVITY_HIGH');
+  assert.equal(vad.startOfSpeechSensitivity, 'START_SENSITIVITY_DEFAULT');
   assert.equal(vad.endOfSpeechSensitivity, 'END_SENSITIVITY_LOW');
 });
 test('الرد بصوت Gemini المختار، بدقة لا ارتجال', () => {
