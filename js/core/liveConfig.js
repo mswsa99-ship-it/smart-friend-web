@@ -19,8 +19,8 @@ export function buildSetup(model, systemPrompt, voice, resumeHandle, languages =
     systemInstruction: { parts: [{ text: systemPrompt }] },
     realtimeInputConfig: {
       automaticActivityDetection: {
-        // HIGH: يلتقط بداية كلام الطفل فورًا (LOW كان يقطع أول المقاطع)
-        startOfSpeechSensitivity: 'START_SENSITIVITY_HIGH',
+        // الافتراضي: «عالية» كانت تحسب الضجيج كلامًا فتنشأ ردود وهمية
+        startOfSpeechSensitivity: 'START_SENSITIVITY_DEFAULT',
         endOfSpeechSensitivity: 'END_SENSITIVITY_LOW',
         prefixPaddingMs: PREFIX_PADDING_MS,
         silenceDurationMs: SILENCE_MS,
