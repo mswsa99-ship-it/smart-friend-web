@@ -224,7 +224,7 @@ export class LiveTutor {
   onMic(chunk, rms) {
     if (!this.active || this.paused) return;
     const s = this.session; if (!s) return;
-    const playing = this.engine.isPlaying();
+    const playing = this.engine.isPlaying(); const t = now(); if (playing || this.turnActive) { this.lastFriendAudioAt = t; return; } if (t - (this.lastFriendAudioAt || 0) < 300) return;
     // (1) بوابة المسافة: صوت من يتكلم بعيدًا يصبح صمتًا قبل أي شيء آخر
     const wasOpen = this.near.isOpen;
     for (const o of this.near.process(chunk, rms, playing)) {
