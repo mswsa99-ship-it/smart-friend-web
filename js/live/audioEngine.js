@@ -32,15 +32,7 @@ export class AudioEngine {
     this.running = true;
     const ctx = this.ctx = audioContext();
     try { await ctx.resume(); } catch {}
-    this.stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        channelCount: 1,
-        echoCancellation: true,
-        // لا مخفّض ضوضاء: قد يشوّه كلام الطفل. ولا تضخيم: يرفع أصوات البعيدين
-        noiseSuppression: false,
-        autoGainControl: this.boostDistant,
-      },
-    });
+    this.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     if (!this.running) { this.stream.getTracks().forEach((t) => t.stop()); return; }
     await ctx.audioWorklet.addModule(new URL('./capture-worklet.js', import.meta.url));
     this.src = ctx.createMediaStreamSource(this.stream);
