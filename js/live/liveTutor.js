@@ -1,9 +1,10 @@
 // مدير المحادثة الصوتية المباشرة — مقابل LiveTutor.kt
-// قاعدة عدم المقاطعة: أثناء أول 75% من شرح الصديق لا يُرسل صوت الطفل؛ يُحفظ ويُرسل عند 75%.
+// قاعدة المقاطعة: أثناء شرح الصديق يُحفظ صوت الطفل ولا يُرسل؛ وإذا استمر كلامه 1.5 ثانية
+// يتوقف الشرح فورًا ويُرسل ما قاله من أوله. الضجيج الأقصر من ذلك لا يقطع الشرح.
 import * as Log from '../services/debugLog.js';
 import { LiveSession } from './liveSession.js';
 import { AudioEngine } from './audioEngine.js';
-import { SpeechGate, isLocked } from '../core/speechGate.js';
+import { BargeInGate, BARGE_IN_MS } from '../core/speechGate.js';
 import { NearFieldGate, Mode } from '../core/nearGate.js';
 import { classify, CloseAction, MAX_RECONNECTS, backoffMs } from '../core/livePolicy.js';
 import { ARABIC } from '../core/liveConfig.js';
@@ -23,7 +24,7 @@ export class LiveTutor {
     Object.assign(this, { apiKey: o.apiKey, systemPrompt: o.systemPrompt, voice: o.voice, models: o.models, greeting: o.greeting, cb: o.cb });
     this.languages = o.initialLanguages || ARABIC;
     this.contextProvider = o.contextProvider || (() => null);
-    this.gate = new SpeechGate({ loudRms: LOUD_RMS });
+    this.gate = new BargeInGate({ loudRms: LOUD_RMS });
     this.near = new NearFieldGate(Mode.Room);
     this.engine = new AudioEngine();
     this.session = null; this.modelIndex = 0; this.resumeHandle = null; this.greeted = false; this.reconnects = 0;
@@ -219,7 +220,7 @@ export class LiveTutor {
     if (total <= 0) return 0;
     return Math.min(1, Math.max(0, (this.engine.playedFrames() - this.turnBasePlayed) / total));
   }
-  locked() { return isLocked(this.turnActive, this.genComplete, this.progress()); }
+  locked() { return this.turnActive; }
 
   onMic(chunk, rms) {
     if (!this.active || this.paused) return;
@@ -239,7 +240,14 @@ export class LiveTutor {
   }
 
   onNearChunk(s, chunk, rms, playing) {
-    s.sendAudio(chunk);
+    // (2) بوابة المقاطعة: أثناء شرح الصديق لا يُرسل صوت الطفل حتى يتكلم 1.5 ثانية متواصلة
+    const d = this.gate.onChunk(chunk, rms, this.turnActive, playing);
+    if (d.interrupt) {
+      Log.d('LIVE', `✋ مقاطعة: كلام مستمر ${BARGE_IN_MS}ms — إيقاف الشرح وبدء الاستماع`);
+      this.engine.clearPlayback();
+      this.endTurn(true);
+    }
+    for (const c of d.toSend) s.sendAudio(c);
     if (rms > LOUD_RMS && !playing) { this.lastLoudAt = now(); this.awaitingReplySince = this.lastLoudAt; }
   }
 
@@ -256,7 +264,7 @@ export class LiveTutor {
       : t - this.lastLoudAt < 500 ? Phase.ChildTalking
       : this.awaitingReplySince > 0 && t - this.awaitingReplySince < 15000 ? Phase.Thinking
       : Phase.Listening;
-    this.emitPhase(phase, prog, locked, this.gate.heardDuringLock && locked);
+    this.emitPhase(phase, prog, locked, this.gate.isSpeaking && locked);
   }
 
   emitPhase(phase, progress, locked, waiting, force = false) {
