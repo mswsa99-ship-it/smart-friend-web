@@ -1,47 +1,69 @@
-// بوابة الـ 75% — مطابقة لـ SpeechGate.kt (المقاطع Int16Array بطول 100ms)
-// - أثناء القفل: يُحفظ صوت الطفل ولا يُرسل؛ إن تكلّم فعلًا (3 مقاطع عالية = 300ms) نتذكّر ذلك.
-// - عند فتح القفل: نرسل ما قاله ثم نكمل البث. إن لم يتكلم نحتفظ بآخر نصف ثانية فقط.
-// - مقاومة الصدى: لا يُعتبر الصوت كلامًا للطفل إلا إذا كان أعلى من صدى الصديق بوضوح.
+// بوابة المقاطعة — قاعدة محمد (2026-12-30): كلام الصديق لا يُقطع إلا بكلام الطفل المستمر أكثر من 1.5 ثانية.
+// - أثناء شرح الصديق: صوت الطفل لا يُرسل إلى Gemini؛ يُحفظ في الذاكرة.
+// - إذا استمر الكلام 1.5 ثانية (15 مقطعًا × 100ms، مع سماح 300ms انقطاع داخل الكلام)
+//   تُعدّ مقاطعة: يُرسل كل ما حُفظ من بداية الكلام فورًا ثم يكمل البث، ويُوقف صوت الصديق.
+// - الضجيج القصير (باب، ضحكة، كلمة عابرة) يُهمل ولا يُرسل، فيكمل الصديق شرحه بلا انقطاع.
+// - مقاومة الصدى: أثناء التشغيل لا يُحسب الصوت كلامًا للطفل إلا إذا كان أعلى من صدى الصديق بوضوح.
 
-export const UNLOCK_AT = 0.75;
+export const CHUNK_MS = 100;
+export const BARGE_IN_MS = 1500;
+export const BARGE_IN_CHUNKS = BARGE_IN_MS / CHUNK_MS;
+export const MAX_GAP_CHUNKS = 3;
 export const ECHO_RATIO = 2.5;
+export const MAX_HELD_CHUNKS = 30;
 
-export function isLocked(turnActive, generationComplete, progress) {
-  return turnActive && (!generationComplete || progress < UNLOCK_AT);
-}
-
-export class SpeechGate {
-  constructor({ loudRms = 1100, loudChunksToTrigger = 3, maxHeldChunks = 80, keepChunksWhenSilent = 5 } = {}) {
-    Object.assign(this, { loudRms, loudChunksToTrigger, maxHeldChunks, keepChunksWhenSilent });
-    this.held = [];
-    this.loudRun = 0;
-    this.echoFloor = 0;
-    this.heardDuringLock = false;
+export class BargeInGate {
+  constructor({ loudRms = 1100, triggerChunks = BARGE_IN_CHUNKS, maxGapChunks = MAX_GAP_CHUNKS, echoRatio = ECHO_RATIO, maxHeldChunks = MAX_HELD_CHUNKS } = {}) {
+    Object.assign(this, { loudRms, triggerChunks, maxGapChunks, echoRatio, maxHeldChunks });
+    this.reset();
   }
 
-  /** @returns {{toSend: Int16Array[], childStartedDuringLock: boolean, flushedChunks: number}} */
-  onChunk(chunk, rms, locked, playing = false) {
-    if (playing && this.echoFloor === 0) this.echoFloor = Math.max(1, rms);
-    const threshold = playing ? Math.max(this.loudRms, this.echoFloor * ECHO_RATIO) : this.loudRms;
-    const loud = rms > threshold;
-    if (playing && !loud) this.echoFloor = this.echoFloor * 0.85 + rms * 0.15;
-    if (locked) {
-      if (this.held.length < this.maxHeldChunks) this.held.push(chunk);
-      this.loudRun = loud ? this.loudRun + 1 : 0;
-      let started = false;
-      if (this.loudRun >= this.loudChunksToTrigger && !this.heardDuringLock) { this.heardDuringLock = true; started = true; }
-      if (!this.heardDuringLock && this.held.length > this.keepChunksWhenSilent) this.held = this.held.slice(-this.keepChunksWhenSilent);
-      return { toSend: [], childStartedDuringLock: started, flushedChunks: 0 };
+  reset() { this.held = []; this.speechChunks = 0; this.gap = 0; this.echoFloor = 0; }
+
+  /** هل يجري الآن عدّ كلام الطفل أثناء شرح الصديق؟ (لعرض «سمعتك…» في الواجهة) */
+  get isSpeaking() { return this.speechChunks > 0; }
+
+  threshold(playing) { return playing ? Math.max(this.loudRms, this.echoFloor * this.echoRatio) : this.loudRms; }
+
+  /** أرضية الصدى: تتعلم من الصوت الهادئ أثناء التشغيل فقط، وأصوات الطفل لا ترفعها */
+  trackEcho(rms, playing, loud) {
+    if (!playing) { this.echoFloor = 0; return; }
+    if (loud) return;
+    this.echoFloor = Math.min(this.loudRms, this.echoFloor * 0.9 + rms * 0.1);
+  }
+
+  /**
+   * @param {Int16Array} chunk مقطع 100ms
+   * @param {number} rms مستواه
+   * @param {boolean} speaking الصديق في دور كلام الآن
+   * @param {boolean} playing صوت الصديق يُشغَّل فعلًا (للصدى)
+   * @returns {{toSend: Int16Array[], interrupt: boolean}}
+   */
+  onChunk(chunk, rms, speaking = false, playing = false) {
+    // أول مقطع أثناء التشغيل: لا نعرف الصدى بعد، فلا نرفع الحد فوق مستوى الصوت الحالي
+    if (playing && this.echoFloor === 0) this.echoFloor = Math.max(1, Math.min(rms, this.loudRms));
+    const loud = rms > this.threshold(playing);
+    this.trackEcho(rms, playing, loud);
+
+    // الصديق ساكت: الصوت يمر فورًا، وأي شيء محفوظ يُرسل قبله
+    if (!speaking) {
+      const out = this.held.length ? [...this.held, chunk] : [chunk];
+      this.reset();
+      return { toSend: out, interrupt: false };
     }
-    const out = [];
-    let flushed = 0;
-    if (this.heardDuringLock && this.held.length) { out.push(...this.held); flushed = this.held.length; }
-    this.held = []; this.heardDuringLock = false; this.loudRun = 0;
-    // بعد 75% والصديق ما زال يتكلم: الصدى يُستبدل بصمت، وصوت الطفل الأعلى منه يمر كما هو
-    const isEcho = playing && rms <= this.echoFloor * ECHO_RATIO;
-    out.push(isEcho ? new Int16Array(chunk.length) : chunk);
-    return { toSend: out, childStartedDuringLock: false, flushedChunks: flushed };
-  }
 
-  reset() { this.held = []; this.heardDuringLock = false; this.loudRun = 0; }
+    if (this.held.length < this.maxHeldChunks) this.held.push(chunk);
+    if (loud) { this.speechChunks++; this.gap = 0; }
+    else if (this.speechChunks > 0 && ++this.gap > this.maxGapChunks) {
+      // انقطاع أطول من 300ms: ما سبق لم يكن كلامًا متواصلًا
+      this.speechChunks = 0; this.gap = 0; this.held = [];
+    }
+
+    if (this.speechChunks >= this.triggerChunks) {
+      const out = this.held;
+      this.reset();
+      return { toSend: out, interrupt: true };
+    }
+    return { toSend: [], interrupt: false };
+  }
 }
