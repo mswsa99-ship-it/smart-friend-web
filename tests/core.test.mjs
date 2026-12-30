@@ -11,8 +11,9 @@ import { respond } from '../js/core/liveTools.js';
 import * as M from '../js/core/memory.js';
 import { parsePage } from '../js/core/pageResult.js';
 import { upsertMessage, displayChildText } from '../js/core/messages.js';
-import { SpeechGate, isLocked } from '../js/core/speechGate.js';
+import { BargeInGate, BARGE_IN_CHUNKS, BARGE_IN_MS } from '../js/core/speechGate.js';
 import { NearFieldGate, Mode, modeFrom } from '../js/core/nearGate.js';
+import { LiveTutor } from '../js/live/liveTutor.js';
 import * as P from '../js/core/pageReading.js';
 
 const child = { name: 'عادل', age: 9, grade: 'الثالث الابتدائي' };
@@ -178,37 +179,83 @@ test('الرسائل تصل كلمة بكلمة ثم تكتمل، ونص الط�
   assert.equal(displayChildText('جمع تكسير', false), 'جمع تكسير');
 });
 
-// ===================== بوابة الـ 75% =====================
+// ===================== بوابة المقاطعة (1.5 ثانية) =====================
 const ch = (v, n = 1600) => new Int16Array(n).fill(v);
-test('مقفل قبل 75% ومفتوح عند 75%', () => {
-  assert.ok(isLocked(true, false, 0.9));
-  assert.ok(isLocked(true, true, 0.5));
-  assert.ok(!isLocked(true, true, 0.75));
-  assert.ok(!isLocked(false, false, 0));
+test('نهاية كلام الطفل بعد 1.5 ثانية سكوت', () => {
+  const vad = setup.realtimeInputConfig.automaticActivityDetection;
+  assert.equal(SILENCE_MS, 1500);
+  assert.equal(vad.silenceDurationMs, 1500);
 });
-test('كلام الطفل أثناء القفل يُحفظ ثم يُرسل بالترتيب، والصمت يُهمل', () => {
-  const g = new SpeechGate();
-  const started = [1, 2, 3, 4].map((i) => g.onChunk(ch(i), 2000, true)).some((d) => d.childStartedDuringLock);
-  assert.ok(started);
-  const d = g.onChunk(ch(9), 2000, false);
-  assert.deepEqual(d.toSend.map((c) => c[0]), [1, 2, 3, 4, 9]);
-  const s = new SpeechGate();
-  for (let i = 0; i < 30; i++) s.onChunk(ch(1), 10, true);
-  assert.equal(s.onChunk(ch(2), 10, false).toSend.length, 1);
+test('ضجيج أقصر من 1.5 ثانية لا يُرسل ولا يقطع شرح الصديق', () => {
+  const g = new BargeInGate();
+  for (let i = 0; i < 10; i++) {
+    const d = g.onChunk(ch(1), 3000, true, true);
+    assert.equal(d.toSend.length, 0);
+    assert.ok(!d.interrupt);
+  }
+  assert.ok(g.isSpeaking);
 });
-test('الصدى ليس كلام الطفل، وصوت الطفل فوق الصدى يُسمع، والصدى بعد 75% يصبح صمتًا', () => {
-  const g = new SpeechGate();
-  for (let i = 0; i < 20; i++) g.onChunk(ch(1), 1500, true, true);
-  assert.ok(!g.heardDuringLock);
+test('كلام مستمر 1.5 ثانية يقطع الشرح ويُرسل ما قاله الطفل من أوله', () => {
+  const g = new BargeInGate();
+  let out = null;
+  for (let i = 1; i <= BARGE_IN_CHUNKS; i++) {
+    const d = g.onChunk(ch(i), 3000, true, true);
+    if (d.interrupt) out = d.toSend;
+  }
+  assert.ok(out, 'لم تحدث المقاطعة');
+  assert.equal(out.length, BARGE_IN_CHUNKS);
+  assert.deepEqual(out.map((c) => c[0]), Array.from({ length: BARGE_IN_CHUNKS }, (_, k) => k + 1));
+});
+test('انقطاع 200ms داخل الكلام لا يصفّر العدّ، وصمت 400ms يصفّره', () => {
+  const g = new BargeInGate();
+  for (let i = 0; i < 10; i++) g.onChunk(ch(1), 3000, true, true);
+  for (let i = 0; i < 2; i++) g.onChunk(ch(0), 10, true, true);
+  let interrupt = false;
+  for (let i = 0; i < 5; i++) { const d = g.onChunk(ch(2), 3000, true, true); if (d.interrupt) interrupt = true; }
+  assert.ok(interrupt);
+
+  const s = new BargeInGate();
+  for (let i = 0; i < 10; i++) s.onChunk(ch(1), 3000, true, true);
+  for (let i = 0; i < 4; i++) s.onChunk(ch(0), 10, true, true);
+  assert.ok(!s.isSpeaking);
+  let again = false;
+  for (let i = 0; i < 10; i++) { const d = s.onChunk(ch(1), 3000, true, true); if (d.interrupt) again = true; }
+  assert.ok(!again);
+});
+test('صدى صوت الصديق ليس كلام الطفل، وصوت الطفل الأعلى منه بكثير يُحسب', () => {
+  const g = new BargeInGate();
+  let interrupt = false;
+  for (let i = 0; i < 40; i++) { const d = g.onChunk(ch(1), 1500, true, true); if (d.interrupt) interrupt = true; }
+  assert.ok(!interrupt);
   let heard = false;
-  for (let i = 0; i < 4; i++) heard = g.onChunk(ch(2), 6000, true, true).childStartedDuringLock || heard;
+  for (let i = 0; i < BARGE_IN_CHUNKS; i++) { const d = g.onChunk(ch(2), 6000, true, true); if (d.interrupt) heard = true; }
   assert.ok(heard);
-  const e = new SpeechGate();
-  for (let i = 0; i < 20; i++) e.onChunk(ch(1), 1500, true, true);
-  e.reset();
-  assert.ok(e.onChunk(ch(5), 1500, false, true).toSend[0].every((x) => x === 0));
-  assert.equal(e.onChunk(ch(5), 8000, false, true).toSend[0][0], 5);
-  assert.equal(new SpeechGate().onChunk(ch(3), 50, false, false).toSend[0][0], 3);
+});
+test('إذا سكت الصديق قبل 1.5 ثانية يُرسل ما حُفظ ثم يمر الصوت مباشرة', () => {
+  const g = new BargeInGate();
+  for (let i = 0; i < 5; i++) g.onChunk(ch(i + 1), 3000, true, true);
+  const d = g.onChunk(ch(9), 3000, false, false);
+  assert.deepEqual(d.toSend.map((c) => c[0]), [1, 2, 3, 4, 5, 9]);
+  assert.equal(g.onChunk(ch(7), 50, false, false).toSend[0][0], 7);
+});
+
+test('المسار الفعلي: صوت قصير لا يقطع الشرح، و1.5 ثانية تقطعه وتُرسل الكلام من أوله', () => {
+  const sent = []; let cleared = 0;
+  const tutor = new LiveTutor({ apiKey: 'k', models: ['m'], greeting: 'g', cb: {
+    onPhase() {}, onFriendText() {}, onChildText() {}, onProblem() {}, onProblemCleared() {} } });
+  tutor.active = true; tutor.turnActive = true; tutor.genComplete = false;
+  tutor.session = { ready: true, sendAudio: (c) => sent.push(c[0]) };
+  tutor.engine = { isPlaying: () => true, clearPlayback: () => { cleared++; }, enqueuedFrames: 0, playedFrames: () => 0 };
+
+  for (let i = 1; i <= 10; i++) tutor.onMic(new Int16Array(1600).fill(i), 3000);
+  assert.equal(sent.length, 0, 'صوت ثانية واحدة وصل لـ Gemini');
+  assert.equal(cleared, 0, 'الشرح انقطع بصوت قصير');
+  assert.ok(tutor.turnActive);
+
+  for (let i = 11; i <= BARGE_IN_CHUNKS; i++) tutor.onMic(new Int16Array(1600).fill(i), 3000);
+  assert.equal(cleared, 1, 'لم يتوقف الشرح بعد 1.5 ثانية');
+  assert.equal(tutor.turnActive, false);
+  assert.deepEqual(sent, Array.from({ length: BARGE_IN_CHUNKS }, (_, k) => k + 1));
 });
 
 // ===================== بوابة المسافة =====================
