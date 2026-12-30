@@ -1,8 +1,8 @@
 // رسالة الإعداد الأولى لجلسة Gemini Live — مطابقة لـ LiveConfig.kt
 import { declarations } from './liveTools.js';
 
-/** مهلة الصمت: يعطي الطفل وقتًا للتفكير والتردد قبل أن يعتبر كلامه انتهى */
-export const SILENCE_MS = 1700;
+/** مهلة الصمت: يعطي الطفل وقتًا للتفكير والتردد قبل أن يعتبر كلامه انتهى — 1.5 ثانية (قاعدة محمد 2026-12-30) */
+export const SILENCE_MS = 1500;
 export const PREFIX_PADDING_MS = 300;
 export const ARABIC = ['ar'];
 export const ARABIC_ENGLISH = ['ar', 'en'];
